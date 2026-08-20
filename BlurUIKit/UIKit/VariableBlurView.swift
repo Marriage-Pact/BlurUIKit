@@ -113,6 +113,13 @@ public class VariableBlurView: UIView {
     private weak var backdropView: UIView?
     private weak var overlayView: UIView?
 
+    /// The variable blur filter currently installed on the backdrop view.
+    ///
+    /// Creating and assigning a new CAFilter during every layout pass causes the
+    /// backdrop to flash while its containing view is moving. Keep the filter
+    /// alive for the lifetime of the current backdrop hierarchy instead.
+    private var variableBlurFilter: NSObject?
+
     // MARK: - Initialization
 
     public override init(frame: CGRect) {
@@ -174,20 +181,34 @@ public class VariableBlurView: UIView {
 
     // MARK: - Private
 
-    // Configure the blur view by finding internal subviews and applying a fresh blur filter.
-    // Subviews are cached via weak references and re-looked-up when needed, since
-    // UIVisualEffectView may rebuild its subview hierarchy on trait changes.
+    // Configure the blur view by finding its internal subviews and installing the
+    // variable blur filter when the backdrop hierarchy changes. UIVisualEffectView
+    // may rebuild that hierarchy on trait changes, but ordinary layout passes should
+    // continue using the existing filter.
     private func configureView() {
         guard superview != nil else { return }
 
         // Find the overlay view (The one that lightens or darkens these blur views) and hide it.
-        if overlayView == nil {
-            overlayView = BlurFilterProvider.findSubview(in: blurEffectView, containing: "subview")
+        let currentOverlayView = BlurFilterProvider.findSubview(
+            in: blurEffectView,
+            containing: "subview"
+        )
+        if currentOverlayView !== overlayView {
+            overlayView = currentOverlayView
         }
         overlayView?.isHidden = true
 
-        // Create a fresh filter and apply it to the backdrop view
-        updateBlurFilter()
+        let currentBackdropView = BlurFilterProvider.findSubview(
+            in: blurEffectView,
+            containing: "backdrop"
+        )
+        if currentBackdropView !== backdropView {
+            backdropView = currentBackdropView
+            variableBlurFilter = nil
+            updateBlurFilter()
+        } else {
+            installBlurFilterIfNeeded()
+        }
     }
 
     // Sets up (or tears down) an image view to display the dimming gradient as needed
@@ -214,16 +235,35 @@ public class VariableBlurView: UIView {
 
     // Update the parameters of the blur filter when the state in this view changes
     private func updateBlurFilter() {
-        guard let gradientMaskImage, let variableBlurFilter = BlurFilterProvider.blurFilter(named: "variableBlur") else { return }
+        guard let gradientMaskImage else { return }
+
+        if variableBlurFilter == nil {
+            variableBlurFilter = BlurFilterProvider.blurFilter(named: "variableBlur")
+        }
+        guard let variableBlurFilter else { return }
+
         variableBlurFilter.setValue(gradientMaskImage, forKey: "inputMaskImage")
         variableBlurFilter.setValue(maximumBlurRadius, forKey: "inputRadius")
         variableBlurFilter.setValue(true, forKey: "inputNormalizeEdges")
 
-        if backdropView == nil {
-            backdropView = BlurFilterProvider.findSubview(in: blurEffectView, containing: "backdrop")
+        installBlurFilterIfNeeded()
+    }
+
+    /// Installs the cached filter only when UIKit has removed it or rebuilt the
+    /// backdrop layer. Reassigning `layer.filters` on every layout pass causes a
+    /// visible flash even when the filter parameters have not changed.
+    private func installBlurFilterIfNeeded() {
+        guard let backdropView, let variableBlurFilter else { return }
+
+        let isAlreadyInstalled = backdropView.layer.filters?.contains { filter in
+            guard let filterObject = filter as? NSObject else { return false }
+            return filterObject === variableBlurFilter
+        } ?? false
+
+        if isAlreadyInstalled == false {
+            backdropView.layer.filters = [variableBlurFilter]
         }
-        backdropView?.layer.filters = [variableBlurFilter]
-        backdropView?.layer.setValue(0.75, forKey: "scale")
+        backdropView.layer.setValue(0.75, forKey: "scale")
     }
 
     // Update the alpha value of the colored gradient as needed
