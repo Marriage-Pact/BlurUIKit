@@ -153,18 +153,30 @@ public class VariableBlurView: UIView {
 
     public override func didMoveToSuperview() {
         super.didMoveToSuperview()
-        configureView()
         makeDimmingViewIfNeeded()
+        setNeedsLayout()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+
+        guard window != nil else { return }
+        invalidateBackdropHierarchy()
+        setNeedsLayout()
+        layoutIfNeeded()
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
 
-        blurEffectView.frame = bounds
+        if blurEffectView.frame != bounds {
+            blurEffectView.frame = bounds
+            blurEffectView.layoutIfNeeded()
+        }
         dimmingView?.frame = dimmingViewFrame()
 
         updateDimmingViewAlpha()
-        configureView()
+        configureViewIfNeeded()
 
         guard needsUpdate else { return }
         generateImagesAsNeeded()
@@ -185,30 +197,33 @@ public class VariableBlurView: UIView {
     // variable blur filter when the backdrop hierarchy changes. UIVisualEffectView
     // may rebuild that hierarchy on trait changes, but ordinary layout passes should
     // continue using the existing filter.
-    private func configureView() {
-        guard superview != nil else { return }
+    private func configureViewIfNeeded() {
+        guard window != nil,
+              backdropView == nil || backdropView?.superview == nil else {
+            return
+        }
 
         // Find the overlay view (The one that lightens or darkens these blur views) and hide it.
         let currentOverlayView = BlurFilterProvider.findSubview(
             in: blurEffectView,
             containing: "subview"
         )
-        if currentOverlayView !== overlayView {
-            overlayView = currentOverlayView
-        }
+        overlayView = currentOverlayView
         overlayView?.isHidden = true
 
         let currentBackdropView = BlurFilterProvider.findSubview(
             in: blurEffectView,
             containing: "backdrop"
         )
-        if currentBackdropView !== backdropView {
-            backdropView = currentBackdropView
-            variableBlurFilter = nil
-            updateBlurFilter()
-        } else {
-            installBlurFilterIfNeeded()
-        }
+        backdropView = currentBackdropView
+        variableBlurFilter = nil
+        updateBlurFilter()
+    }
+
+    private func invalidateBackdropHierarchy() {
+        backdropView = nil
+        overlayView = nil
+        variableBlurFilter = nil
     }
 
     // Sets up (or tears down) an image view to display the dimming gradient as needed
@@ -242,9 +257,12 @@ public class VariableBlurView: UIView {
         }
         guard let variableBlurFilter else { return }
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         variableBlurFilter.setValue(gradientMaskImage, forKey: "inputMaskImage")
         variableBlurFilter.setValue(maximumBlurRadius, forKey: "inputRadius")
         variableBlurFilter.setValue(true, forKey: "inputNormalizeEdges")
+        CATransaction.commit()
 
         installBlurFilterIfNeeded()
     }
@@ -260,9 +278,13 @@ public class VariableBlurView: UIView {
             return filterObject === variableBlurFilter
         } ?? false
 
-        if isAlreadyInstalled == false {
-            backdropView.layer.filters = [variableBlurFilter]
-        }
+        guard isAlreadyInstalled == false else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        backdropView.layer.filters = [variableBlurFilter]
         backdropView.layer.setValue(0.75, forKey: "scale")
     }
 
